@@ -12,7 +12,7 @@ import {
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 import { stripThinkTags } from '../../lib/message-text';
-import { useTtsStore } from '../../lib/tts';
+import { beginBrowserSpeechStream, useTtsStore } from '../../lib/tts';
 import {
   audioFromCompletionChunk,
   engineFromCompletionChunk,
@@ -35,6 +35,12 @@ const MAX_CHAT_ATTACHMENTS = 3;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
 const MAX_COMPRESSED_IMAGE_CHARS = 1_000_000;
+
+interface StreamCallbacks {
+  onStart?: (messageId: string) => void;
+  onContent?: (content: string) => void;
+  onFinish?: (content: string) => void;
+}
 
 function appendTranscript(current: string, addition: string): string {
   const text = addition.trim();
@@ -283,7 +289,10 @@ export function InputArea() {
     resetStream();
   }, [preventAutoplayAfterStop, resetStream]);
 
-  const sendMessage = useCallback(async (providedText?: string) => {
+  const sendMessage = useCallback(async (
+    providedText?: string,
+    streamCallbacks?: StreamCallbacks,
+  ) => {
     const text = (providedText ?? input).trim();
     if ((!text && attachments.length === 0) || streamState.isStreaming) return;
     if (imageMode && !text) {
@@ -366,6 +375,7 @@ export function InputArea() {
       isResearch: researchRequest || undefined,
     };
     addMessage(convId, assistantMsg);
+    streamCallbacks?.onStart?.(assistantMsg.id);
 
     // Start streaming
     const startTime = Date.now();
@@ -496,6 +506,7 @@ export function InputArea() {
           } else if (ev.type === 'synthesis') {
             if (!ttftMs) ttftMs = Date.now() - startTime;
             accumulatedContent += ev.text;
+            streamCallbacks?.onContent?.(accumulatedContent);
             setStreamState({ content: accumulatedContent, phase: '' });
             const now = Date.now();
             if (now - lastFlush >= 80) {
@@ -637,6 +648,7 @@ export function InputArea() {
             if (delta?.content) {
               if (!ttftMs) ttftMs = Date.now() - startTime;
               accumulatedContent += delta.content;
+              streamCallbacks?.onContent?.(accumulatedContent);
               setStreamState({ content: accumulatedContent, phase: '' });
 
               const now = Date.now();
@@ -675,6 +687,7 @@ export function InputArea() {
       if (!accumulatedContent) {
         accumulatedContent = 'No response was generated. Please try again.';
       }
+      streamCallbacks?.onFinish?.(accumulatedContent);
       const totalMs = Date.now() - startTime;
       const appState = useAppStore.getState();
       const selectedOwner = appState.models.find((m) => m.id === selectedModel)?.owned_by;
@@ -801,13 +814,19 @@ export function InputArea() {
   }, [isCurrentChatStreaming, preventAutoplayAfterStop, stopRecording]);
 
   const resumeVoiceChat = useCallback(async () => {
-    if (!voiceChatActiveRef.current) return;
+    if (!voiceChatActiveRef.current || voiceChatRecordingRef.current) return;
     setVoiceChatLastUtterance('');
     setVoiceChatPhase('listening');
+    voiceChatRecordingRef.current = true;
     const started = await startRecording();
+    if (!voiceChatActiveRef.current) {
+      voiceChatRecordingRef.current = false;
+      if (started) await stopRecording().catch(() => {});
+      return;
+    }
     voiceChatRecordingRef.current = started;
     if (!started) endVoiceChat();
-  }, [startRecording, endVoiceChat]);
+  }, [startRecording, stopRecording, endVoiceChat]);
 
   const processVoiceTurn = useCallback(async (text: string) => {
     if (!voiceChatActiveRef.current) return;
@@ -819,7 +838,49 @@ export function InputArea() {
     const turnId = ++voiceTurnIdRef.current;
     setVoiceChatLastUtterance(text.trim());
     setVoiceChatPhase('thinking');
-    await sendMessage(text);
+    const speechStreamRef: {
+      current: ReturnType<typeof beginBrowserSpeechStream>;
+    } = { current: null };
+    let visibleSpeechLength = 0;
+    let speechBuffer = '';
+    const queueStreamText = (content: string) => {
+      const speechStream = speechStreamRef.current;
+      if (!speechStream) return;
+      if (/<think>/i.test(content) && !/<\/think>/i.test(content)) return;
+
+      const visibleContent = stripThinkTags(content);
+      if (visibleContent.length < visibleSpeechLength) return;
+      speechBuffer += visibleContent.slice(visibleSpeechLength);
+      visibleSpeechLength = visibleContent.length;
+
+      const sentenceEnd = /[.!?…]+(?:["'»)]*)\s+/g;
+      let end = 0;
+      let match: RegExpExecArray | null;
+      while ((match = sentenceEnd.exec(speechBuffer))) {
+        const sentence = speechBuffer.slice(end, sentenceEnd.lastIndex);
+        if (sentence.trim()) speechStream.enqueue(sentence);
+        end = sentenceEnd.lastIndex;
+      }
+      speechBuffer = speechBuffer.slice(end);
+    };
+
+    await sendMessage(text, {
+      onStart: (messageId) => {
+        speechStreamRef.current = beginBrowserSpeechStream(messageId, () => {
+          setVoiceChatPhase('speaking');
+        });
+      },
+      onContent: queueStreamText,
+      onFinish: (content) => {
+        const speechStream = speechStreamRef.current;
+        if (!speechStream) return;
+        queueStreamText(content);
+        if (speechBuffer.trim()) speechStream.enqueue(speechBuffer);
+        speechBuffer = '';
+        void speechStream.finish();
+      },
+    });
+    const speechStream = speechStreamRef.current;
     if (!voiceChatActiveRef.current) return;
     if (turnId !== voiceTurnIdRef.current) {
       await resumeVoiceChat();
@@ -830,6 +891,17 @@ export function InputArea() {
     const latest = messages[messages.length - 1];
     if (!latest || latest.role !== 'assistant' || !latest.content.trim()) {
       await resumeVoiceChat();
+      return;
+    }
+
+    if (speechStream?.hasQueuedText) {
+      const tts = useTtsStore.getState();
+      if (tts.error) toast.error(tts.error, { duration: 8000 });
+      if (tts.state === 'idle') {
+        await resumeVoiceChat();
+      } else {
+        setVoiceChatPhase('speaking');
+      }
       return;
     }
 
@@ -951,10 +1023,21 @@ export function InputArea() {
   ]);
 
   useEffect(() => {
-    if (voiceChatActive && voiceChatPhase === 'speaking' && ttsState === 'idle') {
+    if (
+      voiceChatActive
+      && voiceChatPhase === 'speaking'
+      && ttsState === 'idle'
+      && !isCurrentChatStreaming
+    ) {
       void resumeVoiceChat();
     }
-  }, [resumeVoiceChat, ttsState, voiceChatActive, voiceChatPhase]);
+  }, [
+    isCurrentChatStreaming,
+    resumeVoiceChat,
+    ttsState,
+    voiceChatActive,
+    voiceChatPhase,
+  ]);
 
   useEffect(() => () => {
     voiceChatActiveRef.current = false;

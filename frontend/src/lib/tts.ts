@@ -38,6 +38,7 @@ let objectUrl: string | null = null;
 let controller: AbortController | null = null;
 let token = 0;
 let healthProbe: Promise<void> | null = null;
+let cancelBrowserSpeechStream: (() => void) | null = null;
 
 function hasBrowserTts(): boolean {
   return typeof window !== 'undefined'
@@ -61,7 +62,115 @@ export function shouldAutoplayFinishedReply(
     && lastMessage.id !== autoSpokenId;
 }
 
+export interface BrowserSpeechStream {
+  readonly completion: Promise<void>;
+  readonly hasQueuedText: boolean;
+  enqueue: (text: string) => void;
+  finish: () => Promise<void>;
+}
+
+/**
+ * Queue sentence-sized browser utterances while a voice-chat reply is
+ * streaming, so playback can begin before the model finishes its response.
+ */
+export function beginBrowserSpeechStream(
+  id: string,
+  onSpeaking: () => void,
+): BrowserSpeechStream | null {
+  if (!hasBrowserTts()) return null;
+
+  token += 1;
+  const mine = token;
+  teardown();
+  useTtsStore.setState({
+    state: 'loading',
+    speakingId: id,
+    error: null,
+    errorId: null,
+  });
+
+  let pending = 0;
+  let finished = false;
+  let hasQueuedText = false;
+  let resolveCompletion!: () => void;
+  const completion = new Promise<void>((resolve) => {
+    resolveCompletion = resolve;
+  });
+
+  const completeIfReady = () => {
+    if (!finished || pending > 0) return;
+    if (cancelBrowserSpeechStream === cancel) cancelBrowserSpeechStream = null;
+    if (mine === token) useTtsStore.setState({ state: 'idle', speakingId: null });
+    resolveCompletion();
+  };
+  const cancel = () => {
+    finished = true;
+    pending = 0;
+    resolveCompletion();
+  };
+  cancelBrowserSpeechStream = cancel;
+
+  return {
+    completion,
+    get hasQueuedText() {
+      return hasQueuedText;
+    },
+    enqueue: (text) => {
+      const speakable = toSpeakableText(text);
+      if (!speakable || mine !== token || finished) return;
+
+      const utterance = new SpeechSynthesisUtterance(speakable);
+      let settled = false;
+      utterance.lang = navigator.language || 'en-US';
+      utterance.rate = 1.08;
+      utterance.onstart = () => {
+        if (mine !== token) return;
+        onSpeaking();
+        useTtsStore.setState({ state: 'speaking', speakingId: id });
+      };
+      utterance.onend = () => {
+        if (mine !== token || settled) return;
+        settled = true;
+        pending -= 1;
+        completeIfReady();
+      };
+      utterance.onerror = () => {
+        if (mine !== token || settled) return;
+        settled = true;
+        pending -= 1;
+        useTtsStore.setState({
+          error: 'Browser speech playback failed',
+          errorId: id,
+        });
+        completeIfReady();
+      };
+
+      pending += 1;
+      try {
+        window.speechSynthesis.speak(utterance);
+        hasQueuedText = true;
+      } catch {
+        settled = true;
+        pending -= 1;
+        useTtsStore.setState({
+          error: 'Browser speech playback failed',
+          errorId: id,
+        });
+        completeIfReady();
+      }
+    },
+    finish: () => {
+      finished = true;
+      completeIfReady();
+      return completion;
+    },
+  };
+}
+
 function teardown(): void {
+  const cancelStream = cancelBrowserSpeechStream;
+  cancelBrowserSpeechStream = null;
+  cancelStream?.();
   if (audio) {
     // Detach first: clearing src re-runs the media load algorithm, which fails
     // on an empty source and dispatches an `error` event. With the handler
