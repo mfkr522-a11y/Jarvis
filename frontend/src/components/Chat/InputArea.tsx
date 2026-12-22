@@ -3,11 +3,16 @@ import { Send, Square, Paperclip, Search, ImagePlus, X, AudioLines } from 'lucid
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
-import { apiFetch, fetchSavings, generateImage } from '../../lib/api';
+import {
+  apiFetch,
+  fetchSavings,
+  generateConversationTitle,
+  generateImage,
+} from '../../lib/api';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 import { stripThinkTags } from '../../lib/message-text';
-import { useTtsStore } from '../../lib/tts';
+import { beginBrowserSpeechStream, useTtsStore } from '../../lib/tts';
 import {
   audioFromCompletionChunk,
   engineFromCompletionChunk,
@@ -30,6 +35,12 @@ const MAX_CHAT_ATTACHMENTS = 3;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
 const MAX_COMPRESSED_IMAGE_CHARS = 1_000_000;
+
+interface StreamCallbacks {
+  onStart?: (messageId: string) => void;
+  onContent?: (content: string) => void;
+  onFinish?: (content: string) => void;
+}
 
 function appendTranscript(current: string, addition: string): string {
   const text = addition.trim();
@@ -278,7 +289,10 @@ export function InputArea() {
     resetStream();
   }, [preventAutoplayAfterStop, resetStream]);
 
-  const sendMessage = useCallback(async (providedText?: string) => {
+  const sendMessage = useCallback(async (
+    providedText?: string,
+    streamCallbacks?: StreamCallbacks,
+  ) => {
     const text = (providedText ?? input).trim();
     if ((!text && attachments.length === 0) || streamState.isStreaming) return;
     if (imageMode && !text) {
@@ -294,6 +308,7 @@ export function InputArea() {
         ? 'Please describe the attached image.'
         : 'Please analyze the attached file.'
     );
+    const wasImageMode = imageMode;
     const messageAttachments = attachments;
     const researchRequest = deepResearch && messageAttachments.length === 0 && !imageMode;
 
@@ -305,6 +320,23 @@ export function InputArea() {
     if (!convId) {
       convId = createConversation(selectedModel);
     }
+    const isFirstTurn = !useAppStore.getState().messages.some(
+      (message) => message.role === 'user',
+    );
+    const firstMessage = content.trim();
+    const provisionalTitle =
+      firstMessage.slice(0, 50) + (firstMessage.length > 50 ? '...' : '');
+    if (isFirstTurn) {
+      useAppStore.getState().renameConversation(
+        convId,
+        provisionalTitle,
+        'New chat',
+      );
+    }
+    const hasImageInput = messageAttachments.some((attachment) => attachment.dataUrl);
+    const isCodeTask =
+      /\b(code|program|script|debug|refactor|function|код|программ|скрипт|отлад)/i
+        .test(content);
 
     const userMsg: ChatMessage = {
       id: generateId(),
@@ -343,6 +375,7 @@ export function InputArea() {
       isResearch: researchRequest || undefined,
     };
     addMessage(convId, assistantMsg);
+    streamCallbacks?.onStart?.(assistantMsg.id);
 
     // Start streaming
     const startTime = Date.now();
@@ -366,11 +399,21 @@ export function InputArea() {
       Array.from(researchSourcesByRef.values()).sort((a, b) => a.ref - b.ref);
     let lastFlush = 0;
     let ttftMs: number | undefined;
+    let responseFailed = false;
+    let researchFailed = false;
 
     setStreamState({
       conversationId: convId,
       isStreaming: true,
-      phase: imageMode ? 'Creating image...' : researchRequest ? 'Researching...' : 'Generating...',
+      phase: wasImageMode
+        ? 'Creating image...'
+        : researchRequest
+          ? 'Researching...'
+          : hasImageInput
+            ? 'Analyzing image...'
+            : isCodeTask
+              ? 'Reviewing your code...'
+              : 'Thinking through your request...',
       elapsedMs: 0,
       activeToolCalls: [],
       content: '',
@@ -463,6 +506,7 @@ export function InputArea() {
           } else if (ev.type === 'synthesis') {
             if (!ttftMs) ttftMs = Date.now() - startTime;
             accumulatedContent += ev.text;
+            streamCallbacks?.onContent?.(accumulatedContent);
             setStreamState({ content: accumulatedContent, phase: '' });
             const now = Date.now();
             if (now - lastFlush >= 80) {
@@ -492,6 +536,7 @@ export function InputArea() {
             // message, the user sees only the generic "No response was
             // generated" fallback and has no way to self-diagnose.
             const msg = ev.message || 'Research failed (no detail provided)';
+            researchFailed = true;
             accumulatedContent = accumulatedContent
               ? `${accumulatedContent}\n\n**Research stopped:** ${msg}`
               : `**Research failed:** ${msg}`;
@@ -536,9 +581,21 @@ export function InputArea() {
         const eventName = sseEvent.event;
 
         if (eventName === 'agent_turn_start') {
-          setStreamState({ phase: 'Agent thinking...' });
+          setStreamState({
+            phase: hasImageInput
+              ? 'Analyzing image...'
+              : isCodeTask
+                ? 'Reviewing your code...'
+                : 'Thinking through your request...',
+          });
         } else if (eventName === 'inference_start') {
-          setStreamState({ phase: 'Generating...' });
+          setStreamState({
+            phase: hasImageInput
+              ? 'Analyzing image...'
+              : isCodeTask
+                ? 'Writing code...'
+                : 'Generating...',
+          });
           useAppStore.getState().addLogEntry({
             timestamp: Date.now(), level: 'info', category: 'chat',
             message: `Generating with ${selectedModel}...`,
@@ -591,6 +648,7 @@ export function InputArea() {
             if (delta?.content) {
               if (!ttftMs) ttftMs = Date.now() - startTime;
               accumulatedContent += delta.content;
+              streamCallbacks?.onContent?.(accumulatedContent);
               setStreamState({ content: accumulatedContent, phase: '' });
 
               const now = Date.now();
@@ -609,6 +667,7 @@ export function InputArea() {
       }
       }
     } catch (err: any) {
+      responseFailed = true;
       if (err.name === 'AbortError') {
         // User cancelled or model switch — keep whatever was accumulated
         if (!accumulatedContent) accumulatedContent = '(Generation stopped)';
@@ -628,6 +687,7 @@ export function InputArea() {
       if (!accumulatedContent) {
         accumulatedContent = 'No response was generated. Please try again.';
       }
+      streamCallbacks?.onFinish?.(accumulatedContent);
       const totalMs = Date.now() - startTime;
       const appState = useAppStore.getState();
       const selectedOwner = appState.models.find((m) => m.id === selectedModel)?.owned_by;
@@ -682,6 +742,32 @@ export function InputArea() {
           .then((data) => useAppStore.getState().setSavings(data))
           .catch(() => {});
       }
+
+      if (
+        isFirstTurn
+        && !responseFailed
+        && !researchFailed
+        && accumulatedContent !== 'No response was generated. Please try again.'
+      ) {
+        void generateConversationTitle(selectedModel, content, accumulatedContent)
+          .then((title) => {
+            useAppStore.getState().renameConversation(
+              convId,
+              title,
+              provisionalTitle,
+            );
+          })
+          .catch((error: unknown) => {
+            useAppStore.getState().addLogEntry({
+              timestamp: Date.now(),
+              level: 'warn',
+              category: 'chat',
+              message: `Could not generate a chat title: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            });
+          });
+      }
     }
   }, [
     input,
@@ -728,13 +814,19 @@ export function InputArea() {
   }, [isCurrentChatStreaming, preventAutoplayAfterStop, stopRecording]);
 
   const resumeVoiceChat = useCallback(async () => {
-    if (!voiceChatActiveRef.current) return;
+    if (!voiceChatActiveRef.current || voiceChatRecordingRef.current) return;
     setVoiceChatLastUtterance('');
     setVoiceChatPhase('listening');
+    voiceChatRecordingRef.current = true;
     const started = await startRecording();
+    if (!voiceChatActiveRef.current) {
+      voiceChatRecordingRef.current = false;
+      if (started) await stopRecording().catch(() => {});
+      return;
+    }
     voiceChatRecordingRef.current = started;
     if (!started) endVoiceChat();
-  }, [startRecording, endVoiceChat]);
+  }, [startRecording, stopRecording, endVoiceChat]);
 
   const processVoiceTurn = useCallback(async (text: string) => {
     if (!voiceChatActiveRef.current) return;
@@ -746,7 +838,49 @@ export function InputArea() {
     const turnId = ++voiceTurnIdRef.current;
     setVoiceChatLastUtterance(text.trim());
     setVoiceChatPhase('thinking');
-    await sendMessage(text);
+    const speechStreamRef: {
+      current: ReturnType<typeof beginBrowserSpeechStream>;
+    } = { current: null };
+    let visibleSpeechLength = 0;
+    let speechBuffer = '';
+    const queueStreamText = (content: string) => {
+      const speechStream = speechStreamRef.current;
+      if (!speechStream) return;
+      if (/<think>/i.test(content) && !/<\/think>/i.test(content)) return;
+
+      const visibleContent = stripThinkTags(content);
+      if (visibleContent.length < visibleSpeechLength) return;
+      speechBuffer += visibleContent.slice(visibleSpeechLength);
+      visibleSpeechLength = visibleContent.length;
+
+      const sentenceEnd = /[.!?…]+(?:["'»)]*)\s+/g;
+      let end = 0;
+      let match: RegExpExecArray | null;
+      while ((match = sentenceEnd.exec(speechBuffer))) {
+        const sentence = speechBuffer.slice(end, sentenceEnd.lastIndex);
+        if (sentence.trim()) speechStream.enqueue(sentence);
+        end = sentenceEnd.lastIndex;
+      }
+      speechBuffer = speechBuffer.slice(end);
+    };
+
+    await sendMessage(text, {
+      onStart: (messageId) => {
+        speechStreamRef.current = beginBrowserSpeechStream(messageId, () => {
+          setVoiceChatPhase('speaking');
+        });
+      },
+      onContent: queueStreamText,
+      onFinish: (content) => {
+        const speechStream = speechStreamRef.current;
+        if (!speechStream) return;
+        queueStreamText(content);
+        if (speechBuffer.trim()) speechStream.enqueue(speechBuffer);
+        speechBuffer = '';
+        void speechStream.finish();
+      },
+    });
+    const speechStream = speechStreamRef.current;
     if (!voiceChatActiveRef.current) return;
     if (turnId !== voiceTurnIdRef.current) {
       await resumeVoiceChat();
@@ -757,6 +891,17 @@ export function InputArea() {
     const latest = messages[messages.length - 1];
     if (!latest || latest.role !== 'assistant' || !latest.content.trim()) {
       await resumeVoiceChat();
+      return;
+    }
+
+    if (speechStream?.hasQueuedText) {
+      const tts = useTtsStore.getState();
+      if (tts.error) toast.error(tts.error, { duration: 8000 });
+      if (tts.state === 'idle') {
+        await resumeVoiceChat();
+      } else {
+        setVoiceChatPhase('speaking');
+      }
       return;
     }
 
@@ -878,10 +1023,21 @@ export function InputArea() {
   ]);
 
   useEffect(() => {
-    if (voiceChatActive && voiceChatPhase === 'speaking' && ttsState === 'idle') {
+    if (
+      voiceChatActive
+      && voiceChatPhase === 'speaking'
+      && ttsState === 'idle'
+      && !isCurrentChatStreaming
+    ) {
       void resumeVoiceChat();
     }
-  }, [resumeVoiceChat, ttsState, voiceChatActive, voiceChatPhase]);
+  }, [
+    isCurrentChatStreaming,
+    resumeVoiceChat,
+    ttsState,
+    voiceChatActive,
+    voiceChatPhase,
+  ]);
 
   useEffect(() => () => {
     voiceChatActiveRef.current = false;

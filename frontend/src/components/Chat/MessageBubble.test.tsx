@@ -30,6 +30,20 @@ describe('message text direction', () => {
     expect(render({ role: 'user', content: 'إيه آخر إيميل عندي؟' })).toContain('dir="auto"');
   });
 
+  it('renders the progressively revealed content while the reply is streaming', () => {
+    const html = renderToStaticMarkup(
+      <MessageBubble
+        message={{ id: 'm1', timestamp: 0, role: 'assistant', content: 'Full response' } as ChatMessage}
+        isLive
+        displayContent="Visible"
+      />,
+    );
+
+    expect(html).toContain('Visible');
+    expect(html).not.toContain('Full response');
+    expect(html).toContain('Response in progress');
+  });
+
   it('keeps code left-to-right inside a right-to-left blockquote', () => {
     const html = render({
       role: 'assistant',

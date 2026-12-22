@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ModelInfo } from '../types';
+import { accountStorageKey, setActiveAccount } from './account-storage';
 
 class MemoryStorage {
   private store = new Map<string, string>();
@@ -65,6 +66,41 @@ describe('setModels', () => {
     ]);
 
     expect(useAppStore.getState().selectedModel).toBe('gemini-3.5-flash-lite');
+  });
+
+  it('restores the selected model saved in the active account settings', async () => {
+    setActiveAccount('account-one');
+    const { useAppStore } = await import('./store');
+
+    useAppStore.getState().setSelectedModel('qwen3:8b');
+
+    const settingsKey = accountStorageKey('openjarvis-settings');
+    expect(
+      JSON.parse(localStorage.getItem(settingsKey) || '{}').defaultModel,
+    ).toBe('qwen3:8b');
+
+    vi.resetModules();
+    const { useAppStore: reloadedStore } = await import('./store');
+    reloadedStore.getState().setModels([
+      model('gemini-3.5-flash-lite'),
+      model('qwen3:8b'),
+    ]);
+
+    expect(reloadedStore.getState().selectedModel).toBe('qwen3:8b');
+  });
+
+  it('keeps Gemini 3.5 Flash-Lite selected after reload and model discovery', async () => {
+    const { useAppStore } = await import('./store');
+    useAppStore.getState().setSelectedModel('gemini-3.5-flash-lite');
+
+    vi.resetModules();
+    const { useAppStore: reloadedStore } = await import('./store');
+    reloadedStore.getState().setModels([
+      model('qwen3:8b'),
+      model('gemini-3.5-flash-lite'),
+    ]);
+
+    expect(reloadedStore.getState().selectedModel).toBe('gemini-3.5-flash-lite');
   });
 
   it('replaces an already selected NVIDIA model with Gemini Flash', async () => {

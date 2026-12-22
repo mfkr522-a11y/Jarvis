@@ -6,7 +6,12 @@ vi.mock('./api', () => ({
 }));
 
 import { synthesizeSpeech, fetchTtsHealth } from './api';
-import { useTtsStore, __resetTtsForTests, shouldAutoplayFinishedReply } from './tts';
+import {
+  beginBrowserSpeechStream,
+  useTtsStore,
+  __resetTtsForTests,
+  shouldAutoplayFinishedReply,
+} from './tts';
 
 const synth = vi.mocked(synthesizeSpeech);
 const health = vi.mocked(fetchTtsHealth);
@@ -189,6 +194,81 @@ describe('shared voice output', () => {
 
     expect(spoken).toEqual([{ text: 'Привет, Джарвис', lang: 'ru-RU' }]);
     expect(useTtsStore.getState().state).toBe('speaking');
+  });
+
+  it('starts browser speech as sentence chunks arrive and finishes after playback', async () => {
+    class FakeUtterance {
+      lang = '';
+      rate = 1;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+
+      constructor(readonly text: string) {}
+    }
+    const utterances: FakeUtterance[] = [];
+    const speechSynthesis = {
+      cancel: vi.fn(),
+      speak: vi.fn((utterance: FakeUtterance) => utterances.push(utterance)),
+    };
+    vi.stubGlobal('window', {
+      location: { hostname: 'jarvis.example' },
+      speechSynthesis,
+      SpeechSynthesisUtterance: FakeUtterance,
+    });
+    vi.stubGlobal('navigator', { language: 'ru-RU' });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+
+    const onSpeaking = vi.fn();
+    const stream = beginBrowserSpeechStream('m1', onSpeaking);
+    expect(stream).not.toBeNull();
+    stream!.enqueue('Первое предложение.');
+
+    expect(speechSynthesis.speak).toHaveBeenCalledOnce();
+    expect(utterances[0].text).toBe('Первое предложение.');
+    expect(utterances[0].lang).toBe('ru-RU');
+    expect(utterances[0].rate).toBe(1.08);
+
+    utterances[0].onstart?.();
+    expect(onSpeaking).toHaveBeenCalledOnce();
+    expect(useTtsStore.getState().state).toBe('speaking');
+
+    let completed = false;
+    const completion = stream!.finish().then(() => { completed = true; });
+    expect(completed).toBe(false);
+    utterances[0].onend?.();
+    await completion;
+
+    expect(completed).toBe(true);
+    expect(useTtsStore.getState().state).toBe('idle');
+    expect(synth).not.toHaveBeenCalled();
+  });
+
+  it('cancels a streaming browser response when voice output is stopped', async () => {
+    class FakeUtterance {
+      lang = '';
+      rate = 1;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+
+      constructor(readonly text: string) {}
+    }
+    vi.stubGlobal('window', {
+      location: { hostname: 'jarvis.example' },
+      speechSynthesis: { cancel: vi.fn(), speak: vi.fn() },
+      SpeechSynthesisUtterance: FakeUtterance,
+    });
+    vi.stubGlobal('navigator', { language: 'ru-RU' });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+
+    const stream = beginBrowserSpeechStream('m1', vi.fn());
+    stream!.enqueue('Первое предложение.');
+    const completion = stream!.finish();
+    useTtsStore.getState().stop();
+
+    await expect(completion).resolves.toBeUndefined();
+    expect(useTtsStore.getState().state).toBe('idle');
   });
 
   it('falls back to browser speech when synthesized audio cannot play', async () => {

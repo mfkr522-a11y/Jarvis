@@ -96,9 +96,11 @@ function saveConversations(store: ConversationStore): void {
 }
 
 export type ThemeMode = 'light' | 'dark' | 'system';
+export type ColorTheme = 'classic' | 'ocean' | 'forest' | 'sunset' | 'violet';
 
 export interface Settings {
   theme: ThemeMode;
+  colorTheme: ColorTheme;
   apiUrl: string;
   // Local server API key (OPENJARVIS_API_KEY). Sent as a Bearer token on
   // /v1 + /api requests so a key-protected `jarvis serve` doesn't 401 the
@@ -119,6 +121,7 @@ export interface Settings {
 function loadSettings(): Settings {
   const defaults: Settings = {
     theme: 'system',
+    colorTheme: 'classic',
     apiUrl: '',
     apiKey: '',
     fontSize: 'default',
@@ -134,7 +137,21 @@ function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaults;
-    return { ...defaults, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw);
+    const colorThemes: ColorTheme[] = [
+      'classic',
+      'ocean',
+      'forest',
+      'sunset',
+      'violet',
+    ];
+    return {
+      ...defaults,
+      ...(parsed && typeof parsed === 'object' ? parsed : {}),
+      colorTheme: colorThemes.includes(parsed?.colorTheme)
+        ? parsed.colorTheme
+        : defaults.colorTheme,
+    };
   } catch {
     return defaults;
   }
@@ -193,6 +210,11 @@ interface AppState {
   loadConversations: () => void;
   importOverlayConversation: () => Promise<void>;
   createConversation: (model?: string) => string;
+  renameConversation: (
+    conversationId: string,
+    title: string,
+    expectedTitle?: string,
+  ) => void;
   selectConversation: (id: string) => void;
   deleteConversation: (id: string) => void;
   loadMessages: (conversationId: string | null) => void;
@@ -378,6 +400,27 @@ export const useAppStore = create<AppState>((set, get) => {
       return conv.id;
     },
 
+    renameConversation: (
+      conversationId: string,
+      title: string,
+      expectedTitle?: string,
+    ) => {
+      const normalizedTitle = title.trim().slice(0, 80);
+      if (!normalizedTitle) return;
+
+      const store = loadConversations();
+      const conv = store.conversations[conversationId];
+      if (!conv || (expectedTitle && conv.title !== expectedTitle)) return;
+      conv.title = normalizedTitle;
+      conv.updatedAt = Date.now();
+      saveConversations(store);
+      set({
+        conversations: Object.values(store.conversations).sort(
+          (a, b) => b.updatedAt - a.updatedAt,
+        ),
+      });
+    },
+
     selectConversation: (id: string) => {
       const store = loadConversations();
       store.activeId = id;
@@ -504,10 +547,10 @@ export const useAppStore = create<AppState>((set, get) => {
         );
         const chatModels = availableModels.filter((m) => !isEmbedOnlyModel(m.id));
         const preferred =
-          chatModels.find((m) => m.id === DEFAULT_CHAT_MODEL)?.id ||
           (state.settings.defaultModel &&
             chatModels.some((m) => m.id === state.settings.defaultModel) &&
             state.settings.defaultModel) ||
+          chatModels.find((m) => m.id === DEFAULT_CHAT_MODEL)?.id ||
           chatModels[0]?.id ||
           availableModels.find(
             (m) =>
@@ -543,7 +586,11 @@ export const useAppStore = create<AppState>((set, get) => {
         return { models: availableModels };
       }),
     setModelsLoading: (loading: boolean) => set({ modelsLoading: loading }),
-    setSelectedModel: (model: string) => set({ selectedModel: model }),
+    setSelectedModel: (model: string) => {
+      const settings = { ...get().settings, defaultModel: model };
+      saveSettings(settings);
+      set({ selectedModel: model, settings });
+    },
     setServerInfo: (info: ServerInfo | null) => set({ serverInfo: info }),
     setSavings: (data: SavingsData | null) => set({ savings: data }),
     incrementSavings: (usage: TokenUsage) => {

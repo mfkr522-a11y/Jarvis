@@ -18,6 +18,7 @@ import { stripThinkTags } from '../../lib/message-text';
 interface Props {
   message: ChatMessage;
   isLive?: boolean;
+  displayContent?: string;
 }
 
 function getTextContent(node: any): string {
@@ -109,10 +110,15 @@ function CopyMessageButton({ content }: { content: string }) {
   );
 }
 
-export function MessageBubble({ message, isLive = false }: Props) {
+export function MessageBubble({
+  message,
+  isLive = false,
+  displayContent,
+}: Props) {
   const isUser = message.role === 'user';
 
-  const cleanContent = useMemo(() => stripThinkTags(message.content), [message.content]);
+  const content = displayContent ?? message.content;
+  const cleanContent = useMemo(() => stripThinkTags(content), [content]);
 
   // Build a ref→source lookup once per render. Memoized so the rehype plugin
   // identity stays stable until the source list actually changes.
@@ -221,6 +227,13 @@ export function MessageBubble({ message, isLive = false }: Props) {
           >
             {cleanContent}
           </ReactMarkdown>
+          {isLive && cleanContent.length > 0 && (
+            <span
+              aria-label="Response in progress"
+              className="ml-1 inline-block h-[1em] w-1 animate-pulse motion-reduce:animate-none align-[-0.15em]"
+              style={{ background: 'var(--color-accent)' }}
+            />
+          )}
         </div>
       )}
 

@@ -34,6 +34,14 @@ independent, so you can keep using Gemini for chat while speech is enabled.
 When the local voice backend is unavailable, spoken replies use Gemini's
 `Charon` voice by default; no additional speech API key is required.
 
+Image generation uses the Google key first, or OpenRouter directly when no
+Google key is configured. If Google's image quota is exhausted, it can fall back
+to OpenRouter when `OPENROUTER_API_KEY` is set in the Render environment. The
+default OpenRouter image model is
+`google/gemini-2.5-flash-image`; set `OPENROUTER_IMAGE_MODEL` to another
+OpenRouter model that supports image output if needed. OpenRouter pricing and
+free-model availability depend on the selected model and account.
+
 ## Optional Google sign-in for multiple accounts
 
 Google sign-in is disabled unless all of the following Render environment

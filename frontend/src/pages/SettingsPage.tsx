@@ -19,7 +19,7 @@ import {
   RefreshCw,
   LogOut,
 } from 'lucide-react';
-import { useAppStore, type ThemeMode } from '../lib/store';
+import { useAppStore, type ColorTheme, type ThemeMode } from '../lib/store';
 import { accountStorageKey, setActiveAccount } from '../lib/account-storage';
 import { deviceTimeZone, listTimeZones, resolveTimeZone, utcOffsetLabel } from '../lib/timezone';
 import {
@@ -156,7 +156,7 @@ function ApiKeyInput({
         onBlur={() => { if (value.trim()) void save(value); }}
         placeholder={hasKey ? (desktopKeyStorage ? 'Saved in secure storage' : 'Saved by local server') : placeholder}
         disabled={!canManage}
-        className="w-48 px-2 py-1 rounded text-xs"
+        className="w-full sm:w-48 px-2 py-1 rounded text-xs"
         style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
       {hasKey && (
         <button
@@ -223,14 +223,14 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 function SettingRow({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
-      <div className="min-w-0">
+    <div className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
+      <div className="min-w-0 w-full sm:flex-1">
         <div className="text-sm" style={{ color: 'var(--color-text)' }}>{label}</div>
         {description && (
           <div className="text-xs mt-0.5 break-words" style={{ color: 'var(--color-text-tertiary)' }}>{description}</div>
         )}
       </div>
-      <div>{children}</div>
+      <div className="min-w-0 w-full sm:w-auto sm:shrink-0">{children}</div>
     </div>
   );
 }
@@ -289,6 +289,14 @@ const themeOptions: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
   { value: 'light', label: 'Light', icon: Sun },
   { value: 'dark', label: 'Dark', icon: Moon },
   { value: 'system', label: 'System', icon: Monitor },
+];
+
+const colorThemeOptions: { value: ColorTheme; label: string; color: string }[] = [
+  { value: 'classic', label: 'Classic', color: '#0891b2' },
+  { value: 'ocean', label: 'Ocean', color: '#2563eb' },
+  { value: 'forest', label: 'Forest', color: '#15803d' },
+  { value: 'sunset', label: 'Sunset', color: '#c2410c' },
+  { value: 'violet', label: 'Violet', color: '#7c3aed' },
 ];
 
 export function SettingsPage() {
@@ -580,6 +588,37 @@ export function SettingsPage() {
                 })}
               </div>
             </SettingRow>
+            <SettingRow label="Color palette" description="Choose an accent color theme">
+              <div className="flex flex-wrap gap-2">
+                {colorThemeOptions.map((option) => {
+                  const isActive = settings.colorTheme === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => {
+                        updateSettings({ colorTheme: option.value });
+                        showSaved();
+                      }}
+                      className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                      style={{
+                        background: isActive ? 'var(--color-accent-subtle)' : 'var(--color-bg-secondary)',
+                        border: `1px solid ${isActive ? 'var(--color-accent)' : 'var(--color-border)'}`,
+                        color: isActive ? 'var(--color-text)' : 'var(--color-text-secondary)',
+                      }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-3 w-3 rounded-full"
+                        style={{ background: option.color }}
+                      />
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </SettingRow>
             <SettingRow label="Font size">
               <select
                 value={settings.fontSize}
@@ -638,7 +677,7 @@ export function SettingsPage() {
                 value={settings.apiUrl}
                 onChange={(e) => { updateSettings({ apiUrl: e.target.value }); showSaved(); }}
                 placeholder="http://localhost:8000"
-                className="text-sm px-3 py-1.5 rounded-lg outline-none w-56"
+                className="text-sm px-3 py-1.5 rounded-lg outline-none w-full sm:w-56"
                 style={{
                   background: 'var(--color-bg-secondary)',
                   color: 'var(--color-text)',
@@ -656,7 +695,7 @@ export function SettingsPage() {
                 onChange={(e) => { updateSettings({ apiKey: e.target.value }); showSaved(); }}
                 placeholder="OPENJARVIS_API_KEY"
                 autoComplete="off"
-                className="text-sm px-3 py-1.5 rounded-lg outline-none w-56"
+                className="text-sm px-3 py-1.5 rounded-lg outline-none w-full sm:w-56"
                 style={{
                   background: 'var(--color-bg-secondary)',
                   color: 'var(--color-text)',

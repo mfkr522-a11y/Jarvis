@@ -251,7 +251,9 @@ class TestAgentConfigNew:
         deny the model's training identity so distilled models stop
         claiming to be Claude/ChatGPT/etc."""
         prompt = AgentConfig().default_system_prompt
+        assert prompt.startswith("You are OpenJarvis")
         assert "OpenJarvis" in prompt
+        assert "You are Jarvis" not in prompt
         assert "not Claude" in prompt
 
 
