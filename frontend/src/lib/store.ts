@@ -504,10 +504,10 @@ export const useAppStore = create<AppState>((set, get) => {
         );
         const chatModels = availableModels.filter((m) => !isEmbedOnlyModel(m.id));
         const preferred =
-          chatModels.find((m) => m.id === DEFAULT_CHAT_MODEL)?.id ||
           (state.settings.defaultModel &&
             chatModels.some((m) => m.id === state.settings.defaultModel) &&
             state.settings.defaultModel) ||
+          chatModels.find((m) => m.id === DEFAULT_CHAT_MODEL)?.id ||
           chatModels[0]?.id ||
           availableModels.find(
             (m) =>
@@ -543,7 +543,11 @@ export const useAppStore = create<AppState>((set, get) => {
         return { models: availableModels };
       }),
     setModelsLoading: (loading: boolean) => set({ modelsLoading: loading }),
-    setSelectedModel: (model: string) => set({ selectedModel: model }),
+    setSelectedModel: (model: string) => {
+      const settings = { ...get().settings, defaultModel: model };
+      saveSettings(settings);
+      set({ selectedModel: model, settings });
+    },
     setServerInfo: (info: ServerInfo | null) => set({ serverInfo: info }),
     setSavings: (data: SavingsData | null) => set({ savings: data }),
     incrementSavings: (usage: TokenUsage) => {

@@ -101,6 +101,9 @@ async function applyServerState(envelope: SyncEnvelope): Promise<void> {
 
   useAppStore.setState({
     settings: mergedSettings as Settings,
+    selectedModel:
+      (typeof mergedSettings.defaultModel === 'string' && mergedSettings.defaultModel)
+        || useAppStore.getState().selectedModel,
     conversations,
     activeId: conversationStore.activeId,
     messages: (activeConversation as Conversation | null)?.messages as ChatMessage[] ?? [],
