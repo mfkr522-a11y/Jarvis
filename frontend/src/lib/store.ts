@@ -96,9 +96,11 @@ function saveConversations(store: ConversationStore): void {
 }
 
 export type ThemeMode = 'light' | 'dark' | 'system';
+export type ColorTheme = 'classic' | 'ocean' | 'forest' | 'sunset' | 'violet';
 
 export interface Settings {
   theme: ThemeMode;
+  colorTheme: ColorTheme;
   apiUrl: string;
   // Local server API key (OPENJARVIS_API_KEY). Sent as a Bearer token on
   // /v1 + /api requests so a key-protected `jarvis serve` doesn't 401 the
@@ -119,6 +121,7 @@ export interface Settings {
 function loadSettings(): Settings {
   const defaults: Settings = {
     theme: 'system',
+    colorTheme: 'classic',
     apiUrl: '',
     apiKey: '',
     fontSize: 'default',
@@ -134,7 +137,21 @@ function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaults;
-    return { ...defaults, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw);
+    const colorThemes: ColorTheme[] = [
+      'classic',
+      'ocean',
+      'forest',
+      'sunset',
+      'violet',
+    ];
+    return {
+      ...defaults,
+      ...(parsed && typeof parsed === 'object' ? parsed : {}),
+      colorTheme: colorThemes.includes(parsed?.colorTheme)
+        ? parsed.colorTheme
+        : defaults.colorTheme,
+    };
   } catch {
     return defaults;
   }

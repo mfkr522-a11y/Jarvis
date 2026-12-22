@@ -28,6 +28,46 @@ export function ChatArea() {
   const wasStreaming = useRef(false);
   const lastScrollTop = useRef(0);
   const isCurrentChatStreaming = streamState.isStreaming && streamState.conversationId === activeId;
+  const lastMessage = messages[messages.length - 1];
+  const liveTarget = isCurrentChatStreaming && lastMessage?.role === 'assistant'
+    ? lastMessage.content
+    : '';
+  const [streamedDisplay, setStreamedDisplay] = useState('');
+  const streamedDisplayRef = useRef('');
+  const liveTargetRef = useRef('');
+  liveTargetRef.current = liveTarget;
+
+  useEffect(() => {
+    if (!isCurrentChatStreaming || !liveTarget.startsWith(streamedDisplayRef.current)) {
+      streamedDisplayRef.current = '';
+      setStreamedDisplay('');
+    }
+  }, [activeId, isCurrentChatStreaming, liveTarget]);
+
+  useEffect(() => {
+    if (!isCurrentChatStreaming) return;
+
+    const timer = window.setInterval(() => {
+      const target = liveTargetRef.current;
+      const current = streamedDisplayRef.current;
+      if (!target.startsWith(current) || target.length === current.length) return;
+
+      let pending = target.slice(current.length);
+      let chunk = '';
+      const wordsPerTick = pending.length > 240 ? 3 : 1;
+      for (let word = 0; word < wordsPerTick && pending; word += 1) {
+        const match = /^\s*\S+\s*/.exec(pending);
+        const next = match?.[0] ?? pending.slice(0, 8);
+        chunk += next;
+        pending = pending.slice(next.length);
+      }
+
+      streamedDisplayRef.current = current + chunk;
+      setStreamedDisplay(streamedDisplayRef.current);
+    }, 28);
+
+    return () => window.clearInterval(timer);
+  }, [isCurrentChatStreaming]);
 
   // Autoplay: speak a reply once it is finished, never while it streams -- a
   // partial sentence would be synthesized and then cut off by the next chunk.
@@ -239,6 +279,11 @@ export function ChatArea() {
                   key={msg.id}
                   message={msg}
                   isLive={isLastAssistant && isCurrentChatStreaming}
+                  displayContent={
+                    isLastAssistant && isCurrentChatStreaming
+                      ? streamedDisplay
+                      : undefined
+                  }
                 />
               );
             })}

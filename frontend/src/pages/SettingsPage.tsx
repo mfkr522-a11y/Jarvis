@@ -19,7 +19,7 @@ import {
   RefreshCw,
   LogOut,
 } from 'lucide-react';
-import { useAppStore, type ThemeMode } from '../lib/store';
+import { useAppStore, type ColorTheme, type ThemeMode } from '../lib/store';
 import { accountStorageKey, setActiveAccount } from '../lib/account-storage';
 import { deviceTimeZone, listTimeZones, resolveTimeZone, utcOffsetLabel } from '../lib/timezone';
 import {
@@ -289,6 +289,14 @@ const themeOptions: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
   { value: 'light', label: 'Light', icon: Sun },
   { value: 'dark', label: 'Dark', icon: Moon },
   { value: 'system', label: 'System', icon: Monitor },
+];
+
+const colorThemeOptions: { value: ColorTheme; label: string; color: string }[] = [
+  { value: 'classic', label: 'Classic', color: '#0891b2' },
+  { value: 'ocean', label: 'Ocean', color: '#2563eb' },
+  { value: 'forest', label: 'Forest', color: '#15803d' },
+  { value: 'sunset', label: 'Sunset', color: '#c2410c' },
+  { value: 'violet', label: 'Violet', color: '#7c3aed' },
 ];
 
 export function SettingsPage() {
@@ -575,6 +583,37 @@ export function SettingsPage() {
                     >
                       <opt.icon size={14} />
                       {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </SettingRow>
+            <SettingRow label="Color palette" description="Choose an accent color theme">
+              <div className="flex flex-wrap gap-2">
+                {colorThemeOptions.map((option) => {
+                  const isActive = settings.colorTheme === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => {
+                        updateSettings({ colorTheme: option.value });
+                        showSaved();
+                      }}
+                      className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                      style={{
+                        background: isActive ? 'var(--color-accent-subtle)' : 'var(--color-bg-secondary)',
+                        border: `1px solid ${isActive ? 'var(--color-accent)' : 'var(--color-border)'}`,
+                        color: isActive ? 'var(--color-text)' : 'var(--color-text-secondary)',
+                      }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-3 w-3 rounded-full"
+                        style={{ background: option.color }}
+                      />
+                      {option.label}
                     </button>
                   );
                 })}

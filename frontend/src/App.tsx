@@ -60,10 +60,20 @@ export default function App() {
   // Apply theme class to <html>
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.remove('dark', 'light');
+    root.classList.remove(
+      'dark',
+      'light',
+      'theme-ocean',
+      'theme-forest',
+      'theme-sunset',
+      'theme-violet',
+    );
     if (settings.theme === 'dark') root.classList.add('dark');
     else if (settings.theme === 'light') root.classList.add('light');
-  }, [settings.theme]);
+    if (settings.colorTheme !== 'classic') {
+      root.classList.add(`theme-${settings.colorTheme}`);
+    }
+  }, [settings.theme, settings.colorTheme]);
 
   // Sync overlay conversations into the main app
   const importOverlay = useAppStore((s) => s.importOverlayConversation);
