@@ -41,6 +41,14 @@ _IMAGEN_MODEL = "imagen-4.0-fast-generate-001"
 _GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image"
 
 
+def _is_quota_exceeded(exc: Exception) -> bool:
+    status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if callable(status_code):
+        status_code = status_code()
+    message = str(exc).upper()
+    return status_code == 429 or "RESOURCE_EXHAUSTED" in message or "QUOTA" in message
+
+
 def _is_model_unavailable(exc: Exception) -> bool:
     status_code = getattr(exc, "code", None)
     if callable(status_code):
@@ -49,10 +57,27 @@ def _is_model_unavailable(exc: Exception) -> bool:
     return status_code == 404 or "NOT_FOUND" in message or "NOT FOUND" in message
 
 
+def _generate_openai_image(prompt: str, api_key: str) -> tuple[bytes, str]:
+    import httpx
+
+    response = httpx.post(
+        "https://api.openai.com/v1/images/generations",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={"model": "gpt-image-1", "prompt": prompt, "size": "1024x1024", "n": 1},
+        timeout=120.0,
+    )
+    response.raise_for_status()
+    image_data = response.json()["data"][0].get("b64_json")
+    if not image_data:
+        raise RuntimeError("OpenAI image provider returned no image data")
+    return base64.b64decode(image_data), "image/png"
+
+
 def _generate_image_with_fallback(
     client: Any,
     types: Any,
     prompt: str,
+    openai_api_key: str = "",
 ) -> tuple[bytes, str]:
     try:
         response = client.models.generate_images(
@@ -64,14 +89,23 @@ def _generate_image_with_fallback(
         image_bytes = generated.image_bytes
         mime_type = getattr(generated, "mime_type", None) or "image/png"
     except Exception as exc:
+        if _is_quota_exceeded(exc) and openai_api_key:
+            return _generate_openai_image(prompt, openai_api_key)
         if not _is_model_unavailable(exc):
             raise
 
-        response = client.models.generate_content(
-            model=_GEMINI_IMAGE_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
-        )
+        try:
+            response = client.models.generate_content(
+                model=_GEMINI_IMAGE_MODEL,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_modalities=["TEXT", "IMAGE"]
+                ),
+            )
+        except Exception as fallback_exc:
+            if _is_quota_exceeded(fallback_exc) and openai_api_key:
+                return _generate_openai_image(prompt, openai_api_key)
+            raise
         image_bytes = None
         mime_type = "image/png"
         for candidate in response.candidates or []:
@@ -207,16 +241,41 @@ async def generate_image(request: Request):
             status_code=413, detail="Prompt exceeds the 4000 character limit"
         )
 
-    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=503, detail="No Gemini API key is configured")
+    from openjarvis.server.cloud_router import _load_keys
+
+    keys = _load_keys()
+    gemini_api_key = (
+        keys.get("GEMINI_API_KEY")
+        or keys.get("GOOGLE_API_KEY")
+        or os.environ.get("GEMINI_API_KEY")
+        or os.environ.get("GOOGLE_API_KEY")
+    )
+    openai_api_key = keys.get("OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY", "")
+    if not gemini_api_key and not openai_api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Configure GEMINI_API_KEY or OPENAI_API_KEY for image generation",
+        )
 
     def _generate() -> tuple[bytes, str]:
-        from google import genai
-        from google.genai import types
+        if not gemini_api_key:
+            return _generate_openai_image(prompt, openai_api_key)
 
-        client = genai.Client(api_key=api_key)
-        return _generate_image_with_fallback(client, types, prompt)
+        try:
+            from google import genai
+            from google.genai import types
+        except ImportError:
+            if openai_api_key:
+                return _generate_openai_image(prompt, openai_api_key)
+            raise
+
+        client = genai.Client(api_key=gemini_api_key)
+        return _generate_image_with_fallback(
+            client,
+            types,
+            prompt,
+            openai_api_key=openai_api_key,
+        )
 
     try:
         image_bytes, mime_type = await asyncio.to_thread(_generate)
@@ -226,10 +285,19 @@ async def generate_image(request: Request):
         ) from exc
     except Exception as exc:
         logging.getLogger("openjarvis.server").warning(
-            "Gemini image generation failed: %s", exc
+            "Image generation failed: %s", exc
+        )
+        quota_exceeded = _is_quota_exceeded(exc)
+        detail = (
+            "Google image quota is exhausted. Configure OPENAI_API_KEY for automatic "
+            "fallback, or enable billing/increase the image quota for your "
+            "Google API key."
+            if quota_exceeded
+            else f"Image generation failed: {exc}"
         )
         raise HTTPException(
-            status_code=502, detail=f"Image generation failed: {exc}"
+            status_code=429 if quota_exceeded else 502,
+            detail=detail,
         ) from exc
 
     return {
