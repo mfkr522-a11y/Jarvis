@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1564,12 +1565,14 @@ class TestChatAttachments:
         monkeypatch.delenv("GEMINI_API_KEY", raising=False)
         monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
 
         response = client.post("/v1/images/generate", json={"prompt": "A sunrise"})
 
         assert response.status_code == 503
         assert response.json()["detail"] == (
-            "Configure GEMINI_API_KEY or OPENAI_API_KEY for image generation"
+            "Configure GEMINI_API_KEY, OPENROUTER_API_KEY, or OPENAI_API_KEY "
+            "for image generation"
         )
 
     def test_image_generation_uses_openai_when_only_openai_key_is_configured(
@@ -1591,6 +1594,31 @@ class TestChatAttachments:
         assert response.json()["mime_type"] == "image/png"
         assert response.json()["image"]
         generate.assert_called_once_with("A sunrise", "openai-test-key")
+
+    def test_image_generation_uses_openrouter_when_only_openrouter_key_is_configured(
+        self, client, monkeypatch
+    ):
+        from openjarvis.server import cloud_router, routes
+
+        monkeypatch.delenv("OPENROUTER_IMAGE_MODEL", raising=False)
+        monkeypatch.setattr(
+            cloud_router,
+            "_load_keys",
+            lambda: {"OPENROUTER_API_KEY": "openrouter-test-key"},
+        )
+        generate = MagicMock(return_value=(b"generated-image", "image/png"))
+        monkeypatch.setattr(routes, "_generate_openrouter_image", generate)
+
+        response = client.post("/v1/images/generate", json={"prompt": "A sunrise"})
+
+        assert response.status_code == 200
+        assert response.json()["mime_type"] == "image/png"
+        assert response.json()["image"]
+        generate.assert_called_once_with(
+            "A sunrise",
+            "openrouter-test-key",
+            model="google/gemini-2.5-flash-image",
+        )
 
     def test_image_generation_falls_back_to_gemini_image_model(self):
         from types import SimpleNamespace
@@ -1661,6 +1689,69 @@ class TestChatAttachments:
         assert (image, mime_type) == (b"openai-image", "image/png")
         fallback.assert_called_once_with("A sunrise", "openai-test-key")
         models.generate_content.assert_not_called()
+
+    def test_image_generation_falls_back_to_openrouter_on_gemini_quota(
+        self, monkeypatch
+    ):
+        from types import SimpleNamespace
+
+        from openjarvis.server import routes
+
+        monkeypatch.delenv("OPENROUTER_IMAGE_MODEL", raising=False)
+        class QuotaExceeded(Exception):
+            code = 429
+
+        models = MagicMock()
+        models.generate_images.side_effect = QuotaExceeded("RESOURCE_EXHAUSTED")
+        client = SimpleNamespace(models=models)
+        types = SimpleNamespace(GenerateImagesConfig=MagicMock())
+        fallback = MagicMock(return_value=(b"openrouter-image", "image/webp"))
+        monkeypatch.setattr(routes, "_generate_openrouter_image", fallback)
+
+        image, mime_type = routes._generate_image_with_fallback(
+            client,
+            types,
+            "A sunrise",
+            openrouter_api_key="openrouter-test-key",
+        )
+
+        assert (image, mime_type) == (b"openrouter-image", "image/webp")
+        fallback.assert_called_once_with(
+            "A sunrise",
+            "openrouter-test-key",
+            model="google/gemini-2.5-flash-image",
+        )
+
+    def test_openrouter_image_generation_decodes_base64_image(self, monkeypatch):
+        from openjarvis.server.routes import _generate_openrouter_image
+
+        image_bytes = b"openrouter-image"
+        data_url = "data:image/webp;base64," + base64.b64encode(image_bytes).decode()
+        response = MagicMock()
+        response.json.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "images": [
+                            {"image_url": {"url": data_url}},
+                        ]
+                    }
+                }
+            ]
+        }
+        post = MagicMock(return_value=response)
+        monkeypatch.setattr("httpx.post", post)
+
+        image, mime_type = _generate_openrouter_image(
+            "A sunrise", "openrouter-test-key"
+        )
+
+        assert image == image_bytes
+        assert mime_type == "image/webp"
+        assert post.call_args.args[0] == (
+            "https://openrouter.ai/api/v1/chat/completions"
+        )
+        assert post.call_args.kwargs["json"]["modalities"] == ["image", "text"]
 
     def test_image_generation_does_not_retry_google_quota_without_openai_key(self):
         from types import SimpleNamespace

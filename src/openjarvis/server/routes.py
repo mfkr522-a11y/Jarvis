@@ -39,6 +39,7 @@ router = APIRouter()
 
 _IMAGEN_MODEL = "imagen-4.0-fast-generate-001"
 _GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image"
+_OPENROUTER_IMAGE_MODEL = "google/gemini-2.5-flash-image"
 
 
 def _is_quota_exceeded(exc: Exception) -> bool:
@@ -73,11 +74,73 @@ def _generate_openai_image(prompt: str, api_key: str) -> tuple[bytes, str]:
     return base64.b64decode(image_data), "image/png"
 
 
+def _generate_openrouter_image(
+    prompt: str,
+    api_key: str,
+    model: str = _OPENROUTER_IMAGE_MODEL,
+) -> tuple[bytes, str]:
+    import httpx
+
+    response = httpx.post(
+        "https://openrouter.ai/api/v1/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "modalities": ["image", "text"],
+        },
+        timeout=120.0,
+    )
+    response.raise_for_status()
+    message = response.json()["choices"][0]["message"]
+    images = message.get("images") or []
+    image_parts = [
+        part
+        for part in (message.get("content") or [])
+        if isinstance(part, dict) and part.get("type") == "image_url"
+    ]
+    for image in [*images, *image_parts]:
+        image_url = image.get("image_url", {})
+        data_url = image_url.get("url", "") if isinstance(image_url, dict) else ""
+        if not data_url.startswith("data:") or "," not in data_url:
+            continue
+        metadata, encoded = data_url.split(",", 1)
+        if ";base64" not in metadata:
+            continue
+        mime_type = metadata[5:].split(";", 1)[0] or "image/png"
+        return base64.b64decode(encoded), mime_type
+    raise RuntimeError("OpenRouter image provider returned no image data")
+
+
+def _generate_alternative_image(
+    prompt: str,
+    openrouter_api_key: str,
+    openai_api_key: str,
+) -> tuple[bytes, str]:
+    if openrouter_api_key:
+        try:
+            model = os.environ.get(
+                "OPENROUTER_IMAGE_MODEL", _OPENROUTER_IMAGE_MODEL
+            ).strip()
+            return _generate_openrouter_image(
+                prompt, openrouter_api_key, model=model or _OPENROUTER_IMAGE_MODEL
+            )
+        except Exception as exc:
+            if not openai_api_key or not (
+                _is_quota_exceeded(exc) or _is_model_unavailable(exc)
+            ):
+                raise
+    if openai_api_key:
+        return _generate_openai_image(prompt, openai_api_key)
+    raise RuntimeError("No image generation provider is available")
+
+
 def _generate_image_with_fallback(
     client: Any,
     types: Any,
     prompt: str,
     openai_api_key: str = "",
+    openrouter_api_key: str = "",
 ) -> tuple[bytes, str]:
     try:
         response = client.models.generate_images(
@@ -89,8 +152,10 @@ def _generate_image_with_fallback(
         image_bytes = generated.image_bytes
         mime_type = getattr(generated, "mime_type", None) or "image/png"
     except Exception as exc:
-        if _is_quota_exceeded(exc) and openai_api_key:
-            return _generate_openai_image(prompt, openai_api_key)
+        if _is_quota_exceeded(exc) and (openrouter_api_key or openai_api_key):
+            return _generate_alternative_image(
+                prompt, openrouter_api_key, openai_api_key
+            )
         if not _is_model_unavailable(exc):
             raise
 
@@ -103,8 +168,12 @@ def _generate_image_with_fallback(
                 ),
             )
         except Exception as fallback_exc:
-            if _is_quota_exceeded(fallback_exc) and openai_api_key:
-                return _generate_openai_image(prompt, openai_api_key)
+            if _is_quota_exceeded(fallback_exc) and (
+                openrouter_api_key or openai_api_key
+            ):
+                return _generate_alternative_image(
+                    prompt, openrouter_api_key, openai_api_key
+                )
             raise
         image_bytes = None
         mime_type = "image/png"
@@ -251,22 +320,32 @@ async def generate_image(request: Request):
         or os.environ.get("GOOGLE_API_KEY")
     )
     openai_api_key = keys.get("OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY", "")
-    if not gemini_api_key and not openai_api_key:
+    openrouter_api_key = keys.get("OPENROUTER_API_KEY") or os.environ.get(
+        "OPENROUTER_API_KEY", ""
+    )
+    if not gemini_api_key and not openrouter_api_key and not openai_api_key:
         raise HTTPException(
             status_code=503,
-            detail="Configure GEMINI_API_KEY or OPENAI_API_KEY for image generation",
+            detail=(
+                "Configure GEMINI_API_KEY, OPENROUTER_API_KEY, or OPENAI_API_KEY "
+                "for image generation"
+            ),
         )
 
     def _generate() -> tuple[bytes, str]:
         if not gemini_api_key:
-            return _generate_openai_image(prompt, openai_api_key)
+            return _generate_alternative_image(
+                prompt, openrouter_api_key, openai_api_key
+            )
 
         try:
             from google import genai
             from google.genai import types
         except ImportError:
-            if openai_api_key:
-                return _generate_openai_image(prompt, openai_api_key)
+            if openrouter_api_key or openai_api_key:
+                return _generate_alternative_image(
+                    prompt, openrouter_api_key, openai_api_key
+                )
             raise
 
         client = genai.Client(api_key=gemini_api_key)
@@ -275,6 +354,7 @@ async def generate_image(request: Request):
             types,
             prompt,
             openai_api_key=openai_api_key,
+            openrouter_api_key=openrouter_api_key,
         )
 
     try:
@@ -289,9 +369,8 @@ async def generate_image(request: Request):
         )
         quota_exceeded = _is_quota_exceeded(exc)
         detail = (
-            "Google image quota is exhausted. Configure OPENAI_API_KEY for automatic "
-            "fallback, or enable billing/increase the image quota for your "
-            "Google API key."
+            "Image provider quota is exhausted. Check the provider's usage and "
+            "billing, or configure another image provider key."
             if quota_exceeded
             else f"Image generation failed: {exc}"
         )
