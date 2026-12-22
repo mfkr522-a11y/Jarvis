@@ -3,7 +3,12 @@ import { Send, Square, Paperclip, Search, ImagePlus, X, AudioLines } from 'lucid
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
-import { apiFetch, fetchSavings, generateImage } from '../../lib/api';
+import {
+  apiFetch,
+  fetchSavings,
+  generateConversationTitle,
+  generateImage,
+} from '../../lib/api';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 import { stripThinkTags } from '../../lib/message-text';
@@ -294,6 +299,7 @@ export function InputArea() {
         ? 'Please describe the attached image.'
         : 'Please analyze the attached file.'
     );
+    const wasImageMode = imageMode;
     const messageAttachments = attachments;
     const researchRequest = deepResearch && messageAttachments.length === 0 && !imageMode;
 
@@ -305,6 +311,23 @@ export function InputArea() {
     if (!convId) {
       convId = createConversation(selectedModel);
     }
+    const isFirstTurn = !useAppStore.getState().messages.some(
+      (message) => message.role === 'user',
+    );
+    const firstMessage = content.trim();
+    const provisionalTitle =
+      firstMessage.slice(0, 50) + (firstMessage.length > 50 ? '...' : '');
+    if (isFirstTurn) {
+      useAppStore.getState().renameConversation(
+        convId,
+        provisionalTitle,
+        'New chat',
+      );
+    }
+    const hasImageInput = messageAttachments.some((attachment) => attachment.dataUrl);
+    const isCodeTask =
+      /\b(code|program|script|debug|refactor|function|код|программ|скрипт|отлад)/i
+        .test(content);
 
     const userMsg: ChatMessage = {
       id: generateId(),
@@ -366,11 +389,21 @@ export function InputArea() {
       Array.from(researchSourcesByRef.values()).sort((a, b) => a.ref - b.ref);
     let lastFlush = 0;
     let ttftMs: number | undefined;
+    let responseFailed = false;
+    let researchFailed = false;
 
     setStreamState({
       conversationId: convId,
       isStreaming: true,
-      phase: imageMode ? 'Creating image...' : researchRequest ? 'Researching...' : 'Generating...',
+      phase: wasImageMode
+        ? 'Creating image...'
+        : researchRequest
+          ? 'Researching...'
+          : hasImageInput
+            ? 'Analyzing image...'
+            : isCodeTask
+              ? 'Reviewing your code...'
+              : 'Thinking through your request...',
       elapsedMs: 0,
       activeToolCalls: [],
       content: '',
@@ -492,6 +525,7 @@ export function InputArea() {
             // message, the user sees only the generic "No response was
             // generated" fallback and has no way to self-diagnose.
             const msg = ev.message || 'Research failed (no detail provided)';
+            researchFailed = true;
             accumulatedContent = accumulatedContent
               ? `${accumulatedContent}\n\n**Research stopped:** ${msg}`
               : `**Research failed:** ${msg}`;
@@ -536,9 +570,21 @@ export function InputArea() {
         const eventName = sseEvent.event;
 
         if (eventName === 'agent_turn_start') {
-          setStreamState({ phase: 'Agent thinking...' });
+          setStreamState({
+            phase: hasImageInput
+              ? 'Analyzing image...'
+              : isCodeTask
+                ? 'Reviewing your code...'
+                : 'Thinking through your request...',
+          });
         } else if (eventName === 'inference_start') {
-          setStreamState({ phase: 'Generating...' });
+          setStreamState({
+            phase: hasImageInput
+              ? 'Analyzing image...'
+              : isCodeTask
+                ? 'Writing code...'
+                : 'Generating...',
+          });
           useAppStore.getState().addLogEntry({
             timestamp: Date.now(), level: 'info', category: 'chat',
             message: `Generating with ${selectedModel}...`,
@@ -609,6 +655,7 @@ export function InputArea() {
       }
       }
     } catch (err: any) {
+      responseFailed = true;
       if (err.name === 'AbortError') {
         // User cancelled or model switch — keep whatever was accumulated
         if (!accumulatedContent) accumulatedContent = '(Generation stopped)';
@@ -681,6 +728,32 @@ export function InputArea() {
         fetchSavings()
           .then((data) => useAppStore.getState().setSavings(data))
           .catch(() => {});
+      }
+
+      if (
+        isFirstTurn
+        && !responseFailed
+        && !researchFailed
+        && accumulatedContent !== 'No response was generated. Please try again.'
+      ) {
+        void generateConversationTitle(selectedModel, content, accumulatedContent)
+          .then((title) => {
+            useAppStore.getState().renameConversation(
+              convId,
+              title,
+              provisionalTitle,
+            );
+          })
+          .catch((error: unknown) => {
+            useAppStore.getState().addLogEntry({
+              timestamp: Date.now(),
+              level: 'warn',
+              category: 'chat',
+              message: `Could not generate a chat title: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            });
+          });
       }
     }
   }, [

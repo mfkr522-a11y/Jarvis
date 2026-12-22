@@ -319,6 +319,52 @@ export async function fetchServerInfo(): Promise<ServerInfo> {
   return res.json();
 }
 
+export async function generateConversationTitle(
+  model: string,
+  userMessage: string,
+  assistantMessage: string,
+): Promise<string> {
+  const res = await apiFetch('/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'Create a concise, specific chat title in 3-6 words. Return only the title, no quotes or explanation.',
+        },
+        {
+          role: 'user',
+          content: `User: ${userMessage.slice(0, 1200)}\nAssistant: ${assistantMessage.slice(0, 1200)}`,
+        },
+      ],
+      stream: false,
+      temperature: 0.2,
+      max_tokens: 40,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to generate chat title: ${res.status}`);
+  }
+
+  const data = await res.json();
+  const rawTitle = data.choices?.[0]?.message?.content;
+  if (typeof rawTitle !== 'string') {
+    throw new Error('The model returned no chat title');
+  }
+  const title = rawTitle
+    .trim()
+    .replace(/^title:\s*/i, '')
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .split('\n', 1)[0]
+    .trim()
+    .slice(0, 80);
+  if (!title) throw new Error('The model returned an empty chat title');
+  return title;
+}
+
 export async function checkApiAuthorization(): Promise<
   'ok' | 'missing' | 'invalid' | 'unavailable'
 > {

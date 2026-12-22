@@ -193,6 +193,11 @@ interface AppState {
   loadConversations: () => void;
   importOverlayConversation: () => Promise<void>;
   createConversation: (model?: string) => string;
+  renameConversation: (
+    conversationId: string,
+    title: string,
+    expectedTitle?: string,
+  ) => void;
   selectConversation: (id: string) => void;
   deleteConversation: (id: string) => void;
   loadMessages: (conversationId: string | null) => void;
@@ -376,6 +381,27 @@ export const useAppStore = create<AppState>((set, get) => {
         messages: [],
       });
       return conv.id;
+    },
+
+    renameConversation: (
+      conversationId: string,
+      title: string,
+      expectedTitle?: string,
+    ) => {
+      const normalizedTitle = title.trim().slice(0, 80);
+      if (!normalizedTitle) return;
+
+      const store = loadConversations();
+      const conv = store.conversations[conversationId];
+      if (!conv || (expectedTitle && conv.title !== expectedTitle)) return;
+      conv.title = normalizedTitle;
+      conv.updatedAt = Date.now();
+      saveConversations(store);
+      set({
+        conversations: Object.values(store.conversations).sort(
+          (a, b) => b.updatedAt - a.updatedAt,
+        ),
+      });
     },
 
     selectConversation: (id: string) => {

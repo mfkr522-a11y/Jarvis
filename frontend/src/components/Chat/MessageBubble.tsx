@@ -221,6 +221,13 @@ export function MessageBubble({ message, isLive = false }: Props) {
           >
             {cleanContent}
           </ReactMarkdown>
+          {isLive && cleanContent.length > 0 && (
+            <span
+              aria-label="Response in progress"
+              className="ml-1 inline-block h-[1em] w-1 animate-pulse motion-reduce:animate-none align-[-0.15em]"
+              style={{ background: 'var(--color-accent)' }}
+            />
+          )}
         </div>
       )}
 

@@ -1,4 +1,5 @@
-import { Trash2 } from 'lucide-react';
+import { Check, Pencil, Trash2, X } from 'lucide-react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useAppStore } from '../../lib/store';
 
@@ -20,6 +21,8 @@ function formatRelativeTime(timestamp: number): string {
 
 export function ConversationList({ searchQuery }: Props) {
   const navigate = useNavigate();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [titleDraft, setTitleDraft] = useState('');
   const conversations = useAppStore((s) => s.conversations);
   const activeId = useAppStore((s) => s.activeId);
   const streamingConversationId = useAppStore((s) =>
@@ -27,6 +30,17 @@ export function ConversationList({ searchQuery }: Props) {
   );
   const selectConversation = useAppStore((s) => s.selectConversation);
   const deleteConversation = useAppStore((s) => s.deleteConversation);
+  const renameConversation = useAppStore((s) => s.renameConversation);
+
+  const startRename = (id: string, title: string) => {
+    setEditingId(id);
+    setTitleDraft(title);
+  };
+
+  const finishRename = (id: string) => {
+    renameConversation(id, titleDraft);
+    setEditingId(null);
+  };
 
   const filtered = searchQuery
     ? conversations.filter((c) =>
@@ -61,26 +75,78 @@ export function ConversationList({ searchQuery }: Props) {
               if (!isActive) e.currentTarget.style.background = 'transparent';
             }}
           >
-            <button
-              onClick={() => {
-                selectConversation(conv.id);
-                navigate('/');
-              }}
-              className="flex-1 text-left px-3 py-2 min-w-0 cursor-pointer"
-            >
-              <div
-                className="text-sm truncate"
-                style={{
-                  color: isActive ? 'var(--color-text)' : 'var(--color-text-secondary)',
-                  fontWeight: isActive ? 500 : 400,
+            {editingId === conv.id ? (
+              <input
+                autoFocus
+                value={titleDraft}
+                maxLength={80}
+                onChange={(event) => setTitleDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') finishRename(conv.id);
+                  if (event.key === 'Escape') setEditingId(null);
                 }}
+                aria-label="Rename conversation"
+                className="min-w-0 flex-1 mx-2 my-2 rounded px-2 py-1 text-sm outline-none"
+                style={{
+                  background: 'var(--color-bg-primary)',
+                  border: '1px solid var(--color-accent)',
+                  color: 'var(--color-text)',
+                }}
+              />
+            ) : (
+              <button
+                onClick={() => {
+                  selectConversation(conv.id);
+                  navigate('/');
+                }}
+                className="flex-1 text-left px-3 py-2 min-w-0 cursor-pointer"
               >
-                {conv.title}
-              </div>
-              <div className="text-[11px] mt-0.5" style={{ color: 'var(--color-text-tertiary)' }}>
-                {formatRelativeTime(conv.updatedAt)}
-              </div>
-            </button>
+                <div
+                  className="text-sm truncate"
+                  style={{
+                    color: isActive ? 'var(--color-text)' : 'var(--color-text-secondary)',
+                    fontWeight: isActive ? 500 : 400,
+                  }}
+                >
+                  {conv.title}
+                </div>
+                <div className="text-[11px] mt-0.5" style={{ color: 'var(--color-text-tertiary)' }}>
+                  {formatRelativeTime(conv.updatedAt)}
+                </div>
+              </button>
+            )}
+            {editingId === conv.id ? (
+              <>
+                <button
+                  onClick={() => finishRename(conv.id)}
+                  aria-label="Save conversation title"
+                  title="Save title"
+                  className="p-1.5 rounded cursor-pointer"
+                  style={{ color: 'var(--color-success)' }}
+                >
+                  <Check size={14} />
+                </button>
+                <button
+                  onClick={() => setEditingId(null)}
+                  aria-label="Cancel renaming conversation"
+                  title="Cancel"
+                  className="p-1.5 mr-1 rounded cursor-pointer"
+                  style={{ color: 'var(--color-text-tertiary)' }}
+                >
+                  <X size={14} />
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={() => startRename(conv.id, conv.title)}
+                aria-label={`Rename ${conv.title}`}
+                title="Rename conversation"
+                className="p-1.5 rounded cursor-pointer opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                style={{ color: 'var(--color-text-tertiary)' }}
+              >
+                <Pencil size={13} />
+              </button>
+            )}
             <button
               onClick={(e) => {
                 e.stopPropagation();
