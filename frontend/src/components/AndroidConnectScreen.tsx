@@ -7,20 +7,71 @@ interface AndroidConnectScreenProps {
 
 export function AndroidConnectScreen({ onContinueOffline }: AndroidConnectScreenProps) {
   const updateSettings = useAppStore((state) => state.updateSettings);
+  const setModels = useAppStore((state) => state.setModels);
   const [apiUrl, setApiUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [error, setError] = useState('');
+  const [connecting, setConnecting] = useState(false);
 
-  const connect = (event: FormEvent<HTMLFormElement>) => {
+  const connect = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const normalized = apiUrl.trim().replace(/\/+$/, '');
     try {
       const parsed = new URL(normalized);
       if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Unsupported protocol');
-      updateSettings({ apiUrl: normalized, apiKey: apiKey.trim(), theme: 'dark' });
+
+      setConnecting(true);
       setError('');
-    } catch {
-      setError('Enter a valid server URL, including http:// or https://');
+      const headers: Record<string, string> = {};
+      const key = apiKey.trim();
+      if (key) headers.Authorization = `Bearer ${key}`;
+
+      const health = await fetch(`${normalized}/health`, {
+        headers,
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!health.ok) {
+        throw new Error(
+          health.status === 401
+            ? 'The server rejected the API key'
+            : `Server health check failed (HTTP ${health.status})`,
+        );
+      }
+
+      const modelsResponse = await fetch(`${normalized}/v1/models`, {
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (modelsResponse.status === 401) {
+        throw new Error('Enter the API key required by this server');
+      }
+      if (!modelsResponse.ok) {
+        throw new Error(`Could not load models (HTTP ${modelsResponse.status})`);
+      }
+
+      const modelsData = await modelsResponse.json();
+      const models = Array.isArray(modelsData?.data) ? modelsData.data : [];
+      if (models.length === 0) {
+        throw new Error('The server is reachable, but no chat models are available');
+      }
+
+      updateSettings({ apiUrl: normalized, apiKey: key, theme: 'dark' });
+      setModels(models);
+      setError('');
+    } catch (caught) {
+      if (caught instanceof Error) {
+        if (caught.name === 'TimeoutError') {
+          setError('Connection timed out. Check that the server is running and reachable from this phone.');
+        } else if (caught instanceof TypeError) {
+          setError('Cannot reach the server. Check the address, Wi-Fi network, and server CORS settings.');
+        } else {
+          setError(caught.message);
+        }
+      } else {
+        setError('Enter a valid server URL, including http:// or https://');
+      }
+    } finally {
+      setConnecting(false);
     }
   };
 
@@ -63,8 +114,8 @@ export function AndroidConnectScreen({ onContinueOffline }: AndroidConnectScreen
             />
           </label>
           {error && <p role="alert" className="text-sm" style={{ color: '#ff8b8b' }}>{error}</p>}
-          <button type="submit" className="w-full rounded-xl py-3 font-semibold" style={{ background: '#22d3ee', color: '#061017' }}>
-            CONNECT JARVIZ
+          <button type="submit" disabled={connecting} className="w-full rounded-xl py-3 font-semibold disabled:opacity-60" style={{ background: '#22d3ee', color: '#061017' }}>
+            {connecting ? 'CHECKING SERVER...' : 'CONNECT JARVIZ'}
           </button>
         </form>
 
